@@ -25,7 +25,6 @@ function newBookingRef() {
 }
 
 export async function createHold(db, body, now) {
-  // 1. Validate the request.
   if (!body || typeof body !== 'object' || typeof body.slotId !== 'string') {
     throw new ApiError(400, 'INVALID_INPUT', 'slotId is required.');
   }
@@ -42,19 +41,16 @@ export async function createHold(db, body, now) {
     throw new ApiError(400, 'INVALID_PHONE', 'Please give a valid 10-digit Indian mobile number.');
   }
 
-  // 2. Check that the slot exists.
   const slot = parseSlotId(body.slotId);
 
   if (!slot || !slotExists(slot)) {
     throw new ApiError(404, 'NO_SUCH_SLOT', 'There is no such slot.');
   }
 
-  // 3. Check the 60-minute notice.
   if (slotStartMs(slot.date, slot.hour) - now < MIN_NOTICE_MS) {
     throw new ApiError(422, 'TOO_SOON', 'Slots must be booked at least 60 minutes before they start.');
   }
 
-  // 4. Check the booking date range.
   const daysAhead = daysBetween(istParts(now).date, slot.date);
 
   if (daysAhead < 0 || daysAhead > MAX_DAYS_AHEAD) {
@@ -65,18 +61,15 @@ export async function createHold(db, body, now) {
   const id = randomUUID();
   const expiresAt = now + HOLD_MS;
 
-  // Serialize competing booking requests.
   db.exec('BEGIN IMMEDIATE');
 
   try {
-    // Expired holds must not count or block slots.
     db.prepare(
       `UPDATE holds
        SET status = 'released'
        WHERE status = 'active' AND expires_at <= ?`,
     ).run(now);
 
-    // 5. Maximum two active holds per normalized phone number.
     const active = db.prepare(
       `SELECT COUNT(*) AS n
        FROM holds
@@ -87,7 +80,6 @@ export async function createHold(db, body, now) {
       throw new ApiError(409, 'HOLD_LIMIT', 'You already hold 2 slots. Confirm or release one first.');
     }
 
-    // 6. Check slot availability.
     const taken = db.prepare(
       `SELECT id
        FROM holds
@@ -147,7 +139,12 @@ export function confirmHold(db, holdId, now) {
       throw new ApiError(404, 'NO_SUCH_HOLD', 'There is no such hold.');
     }
 
+    // Expired holds may already have been marked as released.
     if (hold.status === 'released') {
+      if (now >= hold.expires_at) {
+        throw new ApiError(410, 'HOLD_EXPIRED', 'This hold has expired. Please hold the slot again.');
+      }
+
       throw new ApiError(409, 'HOLD_RELEASED', 'This hold was released.');
     }
 
@@ -222,7 +219,6 @@ export function releaseHold(db, holdId) {
       throw new ApiError(409, 'ALREADY_CONFIRMED', 'A confirmed booking cannot be released here.');
     }
 
-    // Releasing an already released hold is safe.
     if (hold.status !== 'released') {
       db.prepare(
         `UPDATE holds SET status = 'released' WHERE id = ?`,
